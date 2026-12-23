@@ -23,8 +23,7 @@ WORK_DIR="$(pwd)/debian-live-build"
 # Les deux dossiers contiennent le même jeu de fichiers (main.py, gui_interface.py,
 # clone.py, port_detector.py, config_manager.py, log_handler.py, utils.py) et ne
 # diffèrent que par admin_interface.py.
-CODE_DIR="$(pwd)/../../code"
-CODE_INSTALLER_DIR="$(pwd)/../../code_installer"
+PROJECT_DIR="$(pwd)/../.."   # contient code/, code_installer/ et build_deb.sh
 
 # Paramètres de boot communs (réutilisés dans tous les menus)
 BOOT_PARAMS="boot=live components config hostname=disk-cloner username=user locales=fr_FR.UTF-8 keyboard-layouts=fr"
@@ -106,7 +105,6 @@ lightdm
 xterm
 xfce4-session
 xfwm4
-xfce4-terminal
 live-boot
 live-config
 live-tools
@@ -175,6 +173,8 @@ done
 mkdir -p config/includes.chroot/etc/X11/xorg.conf.d/
 cat << 'EOF' > config/includes.chroot/etc/X11/xorg.conf.d/10-monitor.conf
 Section "ServerFlags"
+  Option "DontVTSwitch" "true"
+  Option "DontZap" "true"
   Option "BlankTime" "0"
   Option "StandbyTime" "0"
   Option "SuspendTime" "0"
@@ -186,29 +186,21 @@ Section "Monitor"
 EndSection
 EOF
 
-# ── Code Live (sans mot de passe admin) ────────────────────────────────────────
-echo "=== Copie du code live (admin sans mot de passe) ==="
+# ── Aucune console texte (Ctrl+Alt+Fx, port série, shell de débogage) ─────────
+mkdir -p config/includes.chroot/etc/systemd/system/
+for unit in getty@.service autovt@.service serial-getty@.service \
+            console-getty.service container-getty@.service debug-shell.service; do
+    ln -sf /dev/null "config/includes.chroot/etc/systemd/system/${unit}"
+done
+
+# ── Code du cloneur (paquet .deb) ─────────────────────────────────────────────
+# live-build installe les .deb de config/packages.chroot/ et leurs dépendances
+echo "=== Construction du paquet disk-cloner ==="
+mkdir -p config/packages.chroot/
+bash "${PROJECT_DIR}/build_deb.sh" "${WORK_DIR}/config/packages.chroot"
+
+# Accueille les scripts de session et d'installation écrits plus bas
 mkdir -p config/includes.chroot/usr/local/bin/
-cp -r "${CODE_DIR}"/*.py config/includes.chroot/usr/local/bin/ 2>/dev/null || true
-chmod +x config/includes.chroot/usr/local/bin/*.py 2>/dev/null || true
-
-cat << 'WRAPPER' > config/includes.chroot/usr/local/bin/disk-cloner
-#!/bin/bash
-exec python3 /usr/local/bin/main.py "$@"
-WRAPPER
-chmod +x config/includes.chroot/usr/local/bin/disk-cloner
-
-# ── Code Installer (admin protégé par mot de passe) ────────────────────────────
-echo "=== Copie du code installer (admin protégé par mot de passe) ==="
-mkdir -p config/includes.chroot/usr/local/bin_installer/
-cp -r "${CODE_INSTALLER_DIR}"/*.py config/includes.chroot/usr/local/bin_installer/ 2>/dev/null || true
-chmod +x config/includes.chroot/usr/local/bin_installer/*.py 2>/dev/null || true
-
-cat << 'WRAPPER' > config/includes.chroot/usr/local/bin_installer/disk-cloner-installer
-#!/bin/bash
-exec python3 /usr/local/bin_installer/main.py "$@"
-WRAPPER
-chmod +x config/includes.chroot/usr/local/bin_installer/disk-cloner-installer
 
 mkdir -p config/includes.chroot/var/log/disk_cloner/pdf/
 mkdir -p config/includes.chroot/etc/disk_cloner/
@@ -276,17 +268,18 @@ cat << 'EOF' > config/includes.chroot/usr/local/bin/cloner-session-live.sh
 xset s off -dpms 2>/dev/null || true
 xset s noblank   2>/dev/null || true
 openbox &
-WM_PID=$!
 sleep 1
 
 if grep -q "installer=1" /proc/cmdline; then
     xterm -title "Cloneur de disque - Installateur" -fa "Monospace" -fs 12 \
           -e /usr/local/bin/install-wrapper.sh
-else
-    sudo /usr/local/bin/disk-cloner
 fi
 
-kill "$WM_PID" 2>/dev/null || true
+# Kiosque : l'application est relancée si elle se ferme, la session ne se termine pas
+while true; do
+    sudo /usr/bin/disk-cloner
+    sleep 1
+done
 EOF
 chmod +x config/includes.chroot/usr/local/bin/cloner-session-live.sh
 
@@ -309,11 +302,11 @@ cat << 'EOF' > config/includes.chroot/usr/local/bin/cloner-session-installer.sh
 xset s off -dpms 2>/dev/null || true
 xset s noblank   2>/dev/null || true
 xfwm4 --compositor=off &
-WM_PID=$!
 sleep 1
-sudo /usr/local/bin_installer/disk-cloner-installer
-xterm -title "Session administrateur" -fa "Monospace" -fs 12 &
-kill "$WM_PID" 2>/dev/null || true
+while true; do
+    sudo /usr/bin/disk-cloner-installer
+    sleep 1
+done
 EOF
 chmod +x config/includes.chroot/usr/local/bin/cloner-session-installer.sh
 
@@ -459,6 +452,10 @@ rsync -aHAX \
 mkdir -p "$TARGET_MNT"/{proc,sys,dev,run,mnt,media,tmp}
 chmod 1777 "$TARGET_MNT/tmp"
 
+# Marqueur lu par /usr/bin/disk-cloner pour utiliser code_installer
+mkdir -p "$TARGET_MNT/etc/disk_cloner/"
+touch "$TARGET_MNT/etc/disk_cloner/installed"
+
 ROOT_UUID=$(blkid -s UUID -o value "$ROOT_PART")
 {
     echo "UUID=$ROOT_UUID  /          ext4  errors=remount-ro  0  1"
@@ -500,6 +497,7 @@ chmod 750 "$TARGET_MNT/var/log/disk_cloner/" \
 cat > "$TARGET_MNT/etc/default/grub" << 'GRUBCFG'
 GRUB_DEFAULT=0
 GRUB_TIMEOUT=3
+GRUB_DISABLE_RECOVERY=true
 GRUB_DISTRIBUTOR="Cloneur de disque - Borne autonome"
 GRUB_CMDLINE_LINUX_DEFAULT="quiet splash"
 GRUB_CMDLINE_LINUX=""
