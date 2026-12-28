@@ -47,7 +47,8 @@ cd shadowClone
 ```
 
 ```bash
-cd iso && sudo ./forgeIso.sh
+make          # depuis la racine du dépôt
+make clean    # supprime le dossier de construction
 ```
 ```bash
 # /dev/sdX : la clé USB (vérifiez avec lsblk, son contenu sera effacé)
@@ -74,6 +75,8 @@ L’entrée du menu des applications lance la variante live. Le paquet seul n’
 Les journaux sont dans `/var/log/disk_cloner/` (rotation à 10 Mo, 10 fichiers). L’administrateur peut les exporter en PDF ou les purger. Matériel conseillé : un hub USB alimenté et deux adaptateurs USB-SATA ou NVMe.
 
 ## Structure
+
+Le `makefile` à la racine construit l’ISO à partir de `iso/forgeIso.sh`.
 
 | Fichier | Rôle |
 |---|---|
