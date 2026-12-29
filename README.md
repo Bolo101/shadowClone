@@ -1,110 +1,98 @@
-# Cloneur de disque — Borne autonome (Debian 13)
+# shadowClone : cloneur de disque
 
-Application de clonage bit-à-bit USB-vers-USB, pensée pour tourner en
-kiosque sur un PC standard sous Debian 13 (le support Raspberry Pi n'est
-plus nécessaire).
+Borne de clonage bit-à-bit d’un disque USB vers un autre (Debian 13).
 
-## Deux variantes du code
+## Principe de fonctionnement
 
-| Dossier            | Utilisé pour                          | Panneau Administration |
-|---------------------|----------------------------------------|--------------------------|
-| `code/`             | Mode **Live** (clé USB / démo rapide)  | **Accès libre**, sans mot de passe |
-| `code_installer/`   | Mode **Installé** (borne définitive)   | **Protégé par mot de passe** (défini au premier accès) |
+Le clone est la copie exacte du disque : système, logiciels, fichiers et partitions, octet par octet.
 
-Les deux dossiers contiennent exactement les mêmes fichiers ; seul
-`admin_interface.py` diffère (présence ou non de la vérification du mot de
-passe). Tout le reste — détection des ports, clonage, logs, PDF — est
-identique dans les deux variantes.
-
-## Architecture (fichiers communs aux deux dossiers)
-
-| Fichier                | Rôle |
-|-------------------------|------|
-| `main.py`               | Point d'entrée, vérifie les droits root, lance la GUI |
-| `gui_interface.py`      | Fenêtre principale : détection des disques, lancement du clonage, progression |
-| `admin_interface.py`    | Panneau admin : config des ports, PDF, purge logs, arrêt système (± mot de passe selon le dossier) |
-| `clone.py`              | Pilotage du sous-processus `dd`, calcul de progression, annulation, vérification |
-| `port_detector.py`      | Assistant de détection de port physique (débrancher/brancher) |
-| `config_manager.py`     | Configuration persistante (`/etc/disk_cloner/config.json`) |
-| `log_handler.py`        | Journalisation avec rotation + génération de rapports PDF |
-| `utils.py`              | Détection des disques USB, résolution des ports via udev (`ID_PATH`) |
-
-## Installation sur Debian 13
-
-Deux façons de déployer :
-
-1. **Via l'ISO dual-boot** (`forgeIsoCloner64.sh`) — solution recommandée pour
-   une vraie borne : boot Live (mode `code/`, admin libre) ou installation
-   définitive sur le disque interne (mode `code_installer/`, admin protégé).
-   Voir la section suivante.
-2. **Installation manuelle** d'une seule variante sur un Debian 13 existant,
-   via systemd (ci-dessous). Pour une borne définitive, utilisez plutôt le
-   contenu de `code_installer/` (admin protégé par mot de passe) :
-
-```bash
-sudo apt update
-sudo apt install -y python3 python3-tk udev util-linux coreutils
-
-sudo mkdir -p /opt/disk-cloner
-sudo cp code_installer/*.py /opt/disk-cloner/
-sudo cp disk-cloner.service /etc/systemd/system/
-
-sudo systemctl daemon-reload
-sudo systemctl enable disk-cloner.service
+```mermaid
+flowchart LR
+    S[Disque branché sur le port SOURCE] -->|dd| D[Disque branché sur le port DESTINATION]
+    D -.option.-> V[Vérification par comparaison]
 ```
 
-Aucune dépendance Python externe n'est requise : uniquement la bibliothèque
-standard (`tkinter`, `subprocess`, `threading`, `json`, `hashlib`...) et les
-utilitaires système `dd`, `lsblk`, `udevadm`, `blockdev`, `umount`, `cmp`.
+- **Des ports, pas des lettres.** L’administrateur désigne une fois le port physique « source » et le port « destination ». L’outil les reconnaît par leur identifiant udev (`ID_PATH`), même si `/dev/sdX` change. Seuls les disques USB sont proposés.
+- **Copie exacte.** `dd` copie les blocs entiers puis le reliquat, et n’écrit jamais au-delà de la taille de la source.
+- **Secteurs illisibles.** Ils sont remplacés par des zéros (jusqu’à un bloc entier) et le clonage est signalé en échec. Pour un disque très abîmé, préférez `ddrescue`.
 
-## Premier démarrage
+## Comment utiliser l’outil
 
-1. Lancez l'application (`sudo python3 main.py` ou via le service systemd).
-2. Ouvrez **Administration** (aucun mot de passe n'existe encore : vous serez
-   invité à en créer un).
-3. Dans le panneau admin, cliquez sur **Détecter / reconfigurer le port
-   source** : débranchez tout disque de test, puis branchez un disque sur
-   le port physique que vous voulez utiliser comme port SOURCE. La détection
-   est automatique (comparaison des périphériques USB avant/après branchement,
-   puis lecture de l'identifiant udev stable `ID_PATH` du port).
-4. Répétez l'opération pour le port DESTINATION (branchez un disque de test
-   sur l'autre port du hub).
-5. Ces ports restent enregistrés définitivement : peu importe quel disque
-   sera branché ensuite, l'application saura toujours lequel est « source »
-   et lequel est « destination » d'après le port physique utilisé, pas
-   d'après la lettre `/dev/sdX` (qui, elle, peut changer d'un démarrage à
-   l'autre).
+### Réglage initial (administrateur)
+1. Ouvrez **Administration**.
+2. **Détecter / reconfigurer le port source** : suivez les instructions de débranchement puis de branchement.
+3. Faites de même pour le port **destination**.
+4. Au besoin, réglez la taille de bloc et la **vérification après clonage**.
 
-## Utilisation quotidienne
+### Cloner un disque
+1. Branchez le disque à copier sur le port **source**.
+2. Branchez un disque au moins aussi grand sur le port **destination**. **Tout son contenu sera effacé.**
+3. Cliquez sur **Démarrer le clonage**, confirmez et tapez `EFFACER`.
+4. Suivez la progression. **Annuler** interrompt l’opération : la destination est alors inutilisable en l’état.
+5. Attendez le message de fin avant de débrancher.
 
-1. Branchez le disque à copier sur le port SOURCE, et un disque de capacité
-   suffisante sur le port DESTINATION.
-2. L'application détecte automatiquement les deux disques (modèle, taille,
-   numéro de série) toutes les 2 secondes.
-3. Le bouton **Démarrer le clonage** ne s'active que si :
-   - un disque est présent sur chaque port,
-   - le disque de destination est au moins aussi grand que la source.
-4. Une double confirmation est demandée avant le clonage (destructif pour
-   la destination), y compris la saisie du mot « EFFACER ».
-5. La progression (pourcentage, vitesse, ETA) s'affiche en direct, avec un
-   bouton **Annuler** pour interrompre proprement le clonage.
-6. En option (panneau admin), une vérification bit-à-bit peut être activée
-   après chaque clonage.
+## Deux variantes
 
-## Matériel recommandé
+| | `code/` (live) | `code_installer/` (installé) |
+|---|---|---|
+| Administration | Accès libre | Protégée par mot de passe |
+| Premier accès | — | `0000`, à remplacer immédiatement |
 
-- PC ou mini-PC sous Debian 13, avec au moins 2 ports USB dédiés au hub de
-  clonage (idéalement un **hub USB alimenté** pour les disques 3,5").
-- 2 adaptateurs/boîtiers USB-SATA (ou NVMe selon vos besoins).
-- Écran tactile ou clavier/souris pour l'interaction avec la borne.
+## Installation
 
-## Sécurité et bonnes pratiques
+### Par l’ISO (recommandé)
+```bash
+git clone -b package https://github.com/Bolo101/shadowClone.git
+cd shadowClone
+```
 
-- L'application doit être lancée en root (accès direct aux périphériques
-  bloc `/dev/sdX`).
-- Toutes les partitions montées des deux disques sont démontées avant le
-  clonage.
-- Les logs sont conservés dans `/var/log/disk_cloner/` avec rotation
-  automatique (10 Mo par fichier, 10 fichiers tournés conservés).
-- Les rapports PDF (session courante ou historique complet) sont générés
-  dans `/var/log/disk_cloner/pdf/`, exportables depuis le panneau admin.
+```bash
+make          # depuis la racine du dépôt
+make clean    # supprime le dossier de construction
+```
+```bash
+# /dev/sdX : la clé USB (vérifiez avec lsblk, son contenu sera effacé)
+sudo dd if=Cloneur-Disque-v1.0-64bits.iso of=/dev/sdX bs=4M status=progress conv=fsync
+```
+
+Le menu de démarrage propose le mode live, l’installation sur disque (le disque choisi est effacé) et un mode sans échec. Les images 64 bits protègent le menu GRUB : le démarrage normal est libre, mais toute modification des options demande un mot de passe aléatoire, généré à la construction et conservé nulle part.
+
+### Par le paquet Debian
+```bash
+./build-deb.sh
+sudo apt install ./disk-cloner_1.0_all.deb
+```
+
+| Commande | Variante |
+|---|---|
+| `sudo disk-cloner-installer` | Protégée (conseillée sur un système existant) |
+| `sudo disk-cloner` | Live, **administration sans mot de passe** |
+
+L’entrée du menu des applications lance la variante live. Le paquet seul n’apporte pas le mode kiosque, fourni par l’ISO.
+
+## Journaux et matériel
+
+Les journaux sont dans `/var/log/disk_cloner/` (rotation à 10 Mo, 10 fichiers). L’administrateur peut les exporter en PDF ou les purger. Matériel conseillé : un hub USB alimenté et deux adaptateurs USB-SATA ou NVMe.
+
+## Structure
+
+Le `makefile` à la racine construit l’ISO à partir de `iso/forgeIso.sh`.
+
+| Fichier | Rôle |
+|---|---|
+| `gui_interface.py` | Fenêtre principale et progression |
+| `admin_interface.py` | Ports, réglages, journaux, alimentation |
+| `clone.py` | Copie `dd` et vérification |
+| `port_detector.py`, `utils.py` | Détection des disques et des ports |
+| `config_manager.py`, `secure_credentials.py` | Configuration et mot de passe |
+| `log_handler.py` | Journaux et PDF |
+
+## Licence
+
+Copyright © Bolo101
+
+Ce projet est un logiciel libre distribué sous la [GNU General Public License](https://www.gnu.org/licenses/gpl-3.0.fr.html), version 3 ou toute version ultérieure (`GPL-3.0-or-later`). Vous pouvez l'utiliser, l'étudier, le modifier, le redistribuer et le vendre. Toute version modifiée que vous distribuez doit rester sous la même licence, avec son code source. Ce logiciel est fourni sans aucune garantie. Voir le fichier `LICENSE`.
+
+Les logiciels tiers conservent leur propre licence.
+
+![GPL v3](https://www.gnu.org/graphics/gplv3-88x31.png)

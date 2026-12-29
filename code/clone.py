@@ -9,6 +9,7 @@ régulière que l'on parse pour calculer pourcentage / vitesse / ETA.
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import threading
@@ -29,6 +30,44 @@ class CloneError(Exception):
 
 class SizeMismatchError(CloneError):
     """Le disque de destination est plus petit que le disque source."""
+
+
+def _block_size_bytes(block_size: str) -> int:
+    """Convertit une taille de bloc au format dd ("4M", "512K", "4096") en octets."""
+    match = re.fullmatch(r"(\d+)([KMG]?)", block_size.strip().upper())
+    if not match or int(match.group(1)) == 0:
+        raise CloneError(f"Taille de bloc invalide : {block_size!r}")
+    return int(match.group(1)) * 1024 ** " KMG".index(match.group(2) or " ")
+
+
+def _dd_passes(source_path: str, dest_path: str, block_size: str, size: int) -> list:
+    """
+    Découpe la copie pour écrire exactement `size` octets.
+
+    conv=sync complète tout bloc partiel avec des zéros : en une seule passe,
+    le dernier bloc déborderait d'un disque de même taille que la source.
+    On copie donc les blocs entiers, puis le reliquat par petits blocs.
+
+    Retourne une liste de (position de départ, commande dd).
+    """
+    block_bytes = _block_size_bytes(block_size)
+    tail = size % block_bytes
+    main = size - tail
+    common = ["dd", f"if={source_path}", f"of={dest_path}", "status=progress"]
+    passes = []
+    if main:
+        passes.append((0, common + [
+            f"bs={block_size}", f"count={main}",
+            "iflag=count_bytes,fullblock", "conv=noerror,sync",
+        ]))
+    if tail:
+        small = next((b for b in (4096, 512) if tail % b == 0), 1)
+        passes.append((main, common + [
+            f"bs={small}", f"skip={main}", f"seek={main}", f"count={tail}",
+            "iflag=skip_bytes,count_bytes,fullblock", "oflag=seek_bytes",
+            "conv=noerror,sync",
+        ]))
+    return passes
 
 
 @dataclass
@@ -105,78 +144,75 @@ class CloneJob:
 
         log(f"Démarrage du clonage : {source_path} -> {dest_path} ({size_src} octets, bloc {block_size})")
 
-        cmd = [
-            "dd",
-            f"if={source_path}",
-            f"of={dest_path}",
-            f"bs={block_size}",
-            "conv=noerror,sync",
-            "status=progress",
-        ]
-
-        with self._lock:
-            self._process = subprocess.Popen(
-                cmd,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.PIPE,
-                text=True,
-                bufsize=1,
-            )
-        process = self._process
         start_time = time.time()
-        last_copied = 0
-
-        # dd écrit ses lignes de progression avec un retour chariot '\r' et
-        # non un saut de ligne : il faut donc lire caractère par caractère
-        # (ou par petits blocs) pour ne pas rester bloqué en attendant '\n'.
-        buffer = ""
-        assert process.stderr is not None
-        while True:
+        return_code = 0
+        for offset, cmd in _dd_passes(source_path, dest_path, block_size, size_src):
             if self.is_cancelled():
-                process.terminate()
-                log("Clonage annulé par l'utilisateur.")
-                raise CloneError("Clonage annulé par l'utilisateur.")
+                break
 
-            chunk = process.stderr.read(256)
-            if not chunk:
-                if process.poll() is not None:
-                    break
-                continue
+            with self._lock:
+                self._process = subprocess.Popen(
+                    cmd,
+                    env={**os.environ, "LC_ALL": "C"},  # progression non traduite
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    bufsize=1,
+                )
+            process = self._process
 
-            buffer += chunk
-            *complete, buffer = re.split(r"[\r\n]", buffer)
-            for line in complete:
-                line = line.strip()
-                if not line:
+            # dd écrit ses lignes de progression avec un retour chariot '\r' et
+            # non un saut de ligne : il faut donc lire caractère par caractère
+            # (ou par petits blocs) pour ne pas rester bloqué en attendant '\n'.
+            buffer = ""
+            assert process.stderr is not None
+            while True:
+                if self.is_cancelled():
+                    process.terminate()
+                    log("Clonage annulé par l'utilisateur.")
+                    raise CloneError("Clonage annulé par l'utilisateur.")
+
+                chunk = process.stderr.read(256)
+                if not chunk:
+                    if process.poll() is not None:
+                        break
                     continue
-                m = _DD_PROGRESS_RE.match(line)
-                if not m:
-                    # Ligne finale récapitulative de dd, utile pour le log
-                    if "copied" in line:
-                        log(f"dd: {line}")
-                    continue
 
-                copied = int(m.group(1))
-                last_copied = copied
-                elapsed = max(time.time() - start_time, 0.001)
-                percent = min(100.0, (copied / size_src) * 100)
-                speed_mb_s = (copied / (1024 * 1024)) / elapsed
-                remaining_bytes = max(size_src - copied, 0)
-                eta = (remaining_bytes / (1024 * 1024)) / speed_mb_s if speed_mb_s > 0 else 0.0
+                buffer += chunk
+                *complete, buffer = re.split(r"[\r\n]", buffer)
+                for line in complete:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    m = _DD_PROGRESS_RE.match(line)
+                    if not m:
+                        # Ligne finale récapitulative de dd, utile pour le log
+                        if "copied" in line:
+                            log(f"dd: {line}")
+                        continue
 
-                if progress_callback:
-                    progress_callback(CloneProgress(
-                        copied_bytes=copied,
-                        total_bytes=size_src,
-                        percent=percent,
-                        speed_mb_s=speed_mb_s,
-                        eta_seconds=eta,
-                        elapsed_seconds=elapsed,
-                    ))
+                    copied = offset + int(m.group(1))
+                    elapsed = max(time.time() - start_time, 0.001)
+                    percent = min(100.0, (copied / size_src) * 100)
+                    speed_mb_s = (copied / (1024 * 1024)) / elapsed
+                    remaining_bytes = max(size_src - copied, 0)
+                    eta = (remaining_bytes / (1024 * 1024)) / speed_mb_s if speed_mb_s > 0 else 0.0
 
-        return_code = process.wait()
-        with self._lock:
-            self._process = None
+                    if progress_callback:
+                        progress_callback(CloneProgress(
+                            copied_bytes=copied,
+                            total_bytes=size_src,
+                            percent=percent,
+                            speed_mb_s=speed_mb_s,
+                            eta_seconds=eta,
+                            elapsed_seconds=elapsed,
+                        ))
+
+            # Des secteurs illisibles donnent un code non nul : on termine tout de
+            # même les passes suivantes, puis on signale l'échec.
+            return_code = process.wait() or return_code
+            with self._lock:
+                self._process = None
 
         if self.is_cancelled():
             raise CloneError("Clonage annulé par l'utilisateur.")
@@ -231,7 +267,7 @@ def verify_clone(
 
     log("Vérification post-clonage en cours (comparaison bit-à-bit)...")
     process = subprocess.Popen(
-        ["cmp", "-s", source_path, dest_path],
+        ["cmp", "-s", "-n", str(size_src), source_path, dest_path],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )

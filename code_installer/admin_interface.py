@@ -8,7 +8,7 @@ Fonctionnalités :
   • Purge des logs
   • Changement du mot de passe admin
   • Réglages de clonage (taille de bloc, vérification post-clonage)
-  • Quitter / Redémarrer / Éteindre
+  • Redémarrer / Éteindre
 
 Cette fenêtre s'ouvre en plein écran (comme la fenêtre principale) : touche
 F11 pour basculer, Échap pour fermer le panneau.
@@ -16,7 +16,6 @@ F11 pour basculer, Échap pour fermer le panneau.
 from __future__ import annotations
 
 import subprocess
-import sys
 import threading
 import tkinter as tk
 from tkinter import messagebox, simpledialog, ttk
@@ -359,8 +358,6 @@ class AdminPanel(tk.Toplevel):
                    command=self._reboot).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(sys_btns, text="Éteindre", style="AdminSys.TButton",
                    command=self._shutdown).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(sys_btns, text="Quitter l'application", style="AdminClose.TButton",
-                   command=self._quit_app).pack(side=tk.LEFT)
 
         close_row = ttk.Frame(body)
         close_row.pack(fill=tk.X, pady=(14, 0))
@@ -473,6 +470,9 @@ class AdminPanel(tk.Toplevel):
         if new != confirm:
             messagebox.showerror("Erreur", "Les mots de passe ne correspondent pas.", parent=self)
             return
+        if new == config_manager.DEFAULT_ADMIN_PASSWORD:
+            messagebox.showerror("Erreur", "Le mot de passe d'usine est interdit.", parent=self)
+            return
 
         if config_manager.is_password_set():
             ok, message = config_manager.change_password_with_message(old, new)
@@ -499,37 +499,39 @@ class AdminPanel(tk.Toplevel):
             log_application_exit("Extinction système (admin)")
             subprocess.run(["systemctl", "poweroff"], check=False)
 
-    def _quit_app(self) -> None:
-        if messagebox.askyesno("Quitter", "Fermer complètement l'application ?", parent=self):
-            log_application_exit("Bouton Quitter (admin)")
-            self._parent.destroy()
-            sys.exit(0)
+
+def _force_password_change(parent: tk.Widget) -> bool:
+    """
+    Remplace obligatoirement le mot de passe d'usine.
+    Retourne False si l'utilisateur abandonne (le panneau reste fermé).
+    """
+    prompt = "Le mot de passe d'usine doit être remplacé.\nNouveau mot de passe :"
+    while True:
+        new = simpledialog.askstring("Premier accès", prompt, show="•", parent=parent)
+        if new is None:
+            return False
+        confirm = simpledialog.askstring(
+            "Premier accès", "Confirmez le nouveau mot de passe :", show="•", parent=parent
+        )
+        if confirm is None:
+            return False
+
+        if new != confirm:
+            error = "Les mots de passe ne correspondent pas."
+        elif new == config_manager.DEFAULT_ADMIN_PASSWORD:
+            error = "Le mot de passe d'usine est interdit."
+        else:
+            try:
+                config_manager.set_password(new)
+                log_info("Mot de passe administrateur d'usine remplacé.")
+                return True
+            except ValueError as exc:
+                error = str(exc)
+        messagebox.showerror("Erreur", error, parent=parent)
+
 
 def open_admin_panel(parent: tk.Widget, on_ports_changed: Optional[Callable[[], None]] = None) -> None:
     """Point d'entrée : demande le mot de passe puis ouvre le panneau si valide."""
-    if not config_manager.is_password_set():
-        new = simpledialog.askstring(
-            "Premier démarrage",
-            "Aucun mot de passe administrateur n'est défini.\n"
-            "Choisissez un mot de passe :",
-            show="•",
-            parent=parent,
-        )
-        if not new:
-            return
-
-        try:
-            config_manager.set_password(new)
-        except ValueError as exc:
-            messagebox.showerror("Erreur", str(exc), parent=parent)
-            return
-
-        messagebox.showinfo(
-            "Mot de passe défini",
-            "Le mot de passe administrateur a été enregistré.",
-            parent=parent,
-        )
-
     dialog = PasswordDialog(parent)
     if dialog.result is None:
         return
@@ -548,5 +550,7 @@ def open_admin_panel(parent: tk.Widget, on_ports_changed: Optional[Callable[[], 
         messagebox.showerror("Erreur", "Mot de passe incorrect.", parent=parent)
         return
 
-    AdminPanel(parent, on_ports_changed=on_ports_changed)
+    if config_manager.is_default_password() and not _force_password_change(parent):
+        return
 
+    AdminPanel(parent, on_ports_changed=on_ports_changed)
