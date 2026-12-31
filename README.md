@@ -44,7 +44,7 @@ flowchart LR
 
 #### A construire
 ```bash
-git clone -b package https://github.com/Bolo101/shadowClone.git
+git clone https://github.com/Bolo101/shadowClone.git
 cd shadowClone
 ```
 
@@ -57,13 +57,31 @@ make clean    # supprime le dossier de construction
 sudo dd if=Cloneur-Disque-v1.0-64bits.iso of=/dev/sdX bs=4M status=progress conv=fsync
 ```
 
-#### A télécharger
+#### À télécharger
 
-[Archive iso download](https://archive.org/download/Bolo101softwares/Cloneur-Disque-v1.0-64bits.iso)
+[**Télécharger Cloneur-Disque-v1.0-64bits.iso**](https://archive.org/download/Bolo101softwares/Cloneur-Disque-v1.0-64bits.iso) (archive.org)
+
+Empreintes SHA-256 :
 
 ```text
-Hash : 9e25aec4884424f88d30041d155850d46a693219359d7e2a8c48a6cbfaf86708
+Cloneur-Disque-v1.0-64bits.iso : 9e25aec4884424f88d30041d155850d46a693219359d7e2a8c48a6cbfaf86708
 ```
+
+**Vérification.** Avant de copier une image sur une clé, vérifiez qu’elle n’a été ni altérée ni tronquée pendant le téléchargement. Lancez la commande dans le dossier où se trouve le fichier.
+
+Sous Linux, la réponse attendue est `OK` :
+
+```bash
+echo "9e25aec4884424f88d30041d155850d46a693219359d7e2a8c48a6cbfaf86708  Cloneur-Disque-v1.0-64bits.iso" | sha256sum -c
+```
+
+Sous Windows (PowerShell), la réponse attendue est `True` :
+
+```powershell
+(Get-FileHash Cloneur-Disque-v1.0-64bits.iso -Algorithm SHA256).Hash -eq "9e25aec4884424f88d30041d155850d46a693219359d7e2a8c48a6cbfaf86708"
+```
+
+Si la vérification échoue, n’utilisez pas l’image et téléchargez-la de nouveau.
 
 Le menu de démarrage propose le mode live, l’installation sur disque (le disque choisi est effacé) et un mode sans échec. Les images 64 bits protègent le menu GRUB : le démarrage normal est libre, mais toute modification des options demande un mot de passe aléatoire, généré à la construction et conservé nulle part.
 
