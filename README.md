@@ -59,9 +59,9 @@ sudo dd if=Cloneur-Disque-v1.0-64bits.iso of=/dev/sdX bs=4M status=progress conv
 
 #### A télécharger
 
-[Archive](https://archive.org/download/Bolo101softwares/Cloneur-Disque-v1.0-64bits.iso)
+[Archive iso download](https://archive.org/download/Bolo101softwares/Cloneur-Disque-v1.0-64bits.iso)
 
-SHA256SUM : 9e25aec4884424f88d30041d155850d46a693219359d7e2a8c48a6cbfaf86708
+Hash : 9e25aec4884424f88d30041d155850d46a693219359d7e2a8c48a6cbfaf86708
 
 Le menu de démarrage propose le mode live, l’installation sur disque (le disque choisi est effacé) et un mode sans échec. Les images 64 bits protègent le menu GRUB : le démarrage normal est libre, mais toute modification des options demande un mot de passe aléatoire, généré à la construction et conservé nulle part.
 
